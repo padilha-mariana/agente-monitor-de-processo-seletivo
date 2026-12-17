@@ -13,10 +13,9 @@ jobs:
   check-sites:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout do repositório
-        uses: actions/checkout@v4
-        with:
-          ref: main
+      - name: Clonar repositório (compatível com SHA-256)
+        run: |
+          git clone --depth 1 https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git .
 
       - name: Configurar Python
         uses: actions/setup-python@v5
