@@ -25,6 +25,9 @@ jobs:
       - name: Instalar dependências
         run: pip install -r requirements.txt
 
+      - name: Instalar Chromium (Playwright)
+        run: playwright install --with-deps chromium
+
       - name: Executar monitor
         env:
           EMAIL_USER: ${{ secrets.EMAIL_USER }}
