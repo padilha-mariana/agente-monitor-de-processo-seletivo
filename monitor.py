@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 import smtplib
@@ -23,7 +24,20 @@ def salvar_json(caminho, dados):
         json.dump(dados, f, ensure_ascii=False, indent=2)
 
 
-def extrair_links(url):
+def extrair_links_de_html(html, base_url):
+    soup = BeautifulSoup(html, "html.parser")
+    links = {}
+    for a in soup.find_all("a", href=True):
+        href = a["href"].strip()
+        if not href or href.startswith("javascript:") or href.startswith("mailto:"):
+            continue
+        link_completo = urljoin(base_url, href)
+        texto = " ".join(a.get_text(strip=True).split()) or link_completo
+        links[link_completo] = texto
+    return links
+
+
+def extrair_conteudo(url):
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True)
         context = browser.new_context(
@@ -35,26 +49,34 @@ def extrair_links(url):
         )
         page = context.new_page()
         page.goto(url, wait_until="networkidle", timeout=60000)
-        page.wait_for_timeout(3000)  # Aguarda carregamento dinâmico (JS)
-        html = page.content()
-        browser.close()
+        page.wait_for_timeout(5000)  # Aguarda renderização completa do JS
 
-    soup = BeautifulSoup(html, "html.parser")
-    links = {}
-    for a in soup.find_all("a", href=True):
-        href = a["href"].strip()
-        if not href or href.startswith("javascript:") or href.startswith("mailto:"):
-            continue
-        link_completo = urljoin(url, href)
-        texto = " ".join(a.get_text(strip=True).split()) or link_completo
-        links[link_completo] = texto
+        links = extrair_links_de_html(page.content(), url)
+
+        # Verifica também se existem links dentro de iframes
+        for frame in page.frames:
+            if frame != page.main_frame:
+                try:
+                    frame_links = extrair_links_de_html(frame.content(), frame.url or url)
+                    links.update(frame_links)
+                except Exception:
+                    pass
+
+        # Fallback: se não encontrou links <a>, monitora o texto visível da página
+        if not links:
+            texto_visivel = " ".join(page.inner_text("body").split())
+            if texto_visivel:
+                hash_texto = hashlib.sha256(texto_visivel.encode("utf-8")).hexdigest()[:16]
+                links[f"{url}#conteudo-{hash_texto}"] = f"Conteúdo da página ({len(texto_visivel)} caracteres)"
+
+        browser.close()
     return links
 
 
 def enviar_email(assunto, corpo):
-    email_user = os.environ.get("EMAIL_USER")
-    email_pass = os.environ.get("EMAIL_PASS")
-    email_to = os.environ.get("EMAIL_TO")
+    email_user = (os.environ.get("EMAIL_USER") or "").strip()
+    email_pass = (os.environ.get("EMAIL_PASS") or "").replace(" ", "").strip()
+    email_to = (os.environ.get("EMAIL_TO") or "").strip()
 
     if not (email_user and email_pass and email_to):
         print("Variáveis de e-mail não configuradas. Pulando envio.")
@@ -66,10 +88,16 @@ def enviar_email(assunto, corpo):
     msg["From"] = email_user
     msg["To"] = ", ".join(destinatarios)
 
-    with smtplib.SMTP_SSL("smtp.gmail.com", 465) as server:
-        server.login(email_user, email_pass)
-        server.sendmail(email_user, destinatarios, msg.as_string())
-    print("E-mail enviado com sucesso!")
+    try:
+        with smtplib.SMTP("smtp.gmail.com", 587, timeout=30) as server:
+            server.ehlo()
+            server.starttls()
+            server.ehlo()
+            server.login(email_user, email_pass)
+            server.sendmail(email_user, destinatarios, msg.as_string())
+        print("E-mail enviado com sucesso!")
+    except Exception as e:
+        print(f"Aviso: falha ao enviar e-mail ({e}). O state.json será salvo mesmo assim.")
 
 
 def main():
@@ -84,7 +112,7 @@ def main():
         print(f"Verificando: {nome} -> {url}")
 
         try:
-            links_atuais = extrair_links(url)
+            links_atuais = extrair_conteudo(url)
         except Exception as e:
             print(f"Erro ao acessar {url}: {e}")
             if url in estado_anterior:
@@ -101,7 +129,7 @@ def main():
             if novos:
                 novidades.append((nome, url, novos))
         else:
-            print(f"Primeira captura salva para {nome}: {len(links_atuais)} links.")
+            print(f"Primeira captura salva para {nome}: {len(links_atuais)} itens.")
 
     salvar_json(STATE_FILE, novo_estado)
 
